@@ -71,6 +71,26 @@ fn split_preserves_graphemes_and_balances_reopened_code_fences() {
 }
 
 #[test]
+fn only_generated_uploads_have_markdown_nonces() {
+    for reply_mode in [ReplyMode::First, ReplyMode::Off] {
+        for length in [CONTENT_LIMIT, CONTENT_LIMIT + 1] {
+            let input = intent(direct("301"), "x".repeat(length));
+            let options = PlanOptions {
+                reply_mode,
+                ..markdown_options()
+            };
+            let parts = prepare_with(&input, options).unwrap();
+            let key = parts[0].effect.operation_key.as_deref().unwrap();
+            assert!(is_nonce(key));
+            assert!(!is_nonce(&key[1..]));
+            assert!(!is_nonce(&format!("zzz{}", &key[3..])));
+            assert_eq!(references_message(key), reply_mode == ReplyMode::First);
+            assert_eq!(render::is_markdown_nonce(key), length > CONTENT_LIMIT);
+        }
+    }
+}
+
+#[test]
 fn rendering_pins_first_reply_and_uses_complete_markdown_for_long_output() {
     let text = "e\u{301}".repeat(2_200);
     let input = intent(direct("301"), &text);
