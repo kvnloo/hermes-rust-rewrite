@@ -718,7 +718,7 @@ async fn exact_echo_unblocks_ordered_messages_after_uncertainty_and_restart() {
     gateway.shutdown().await.unwrap();
 
     let (reopened, ingress) = fixture.gateway(root.path(), AccessPolicy::default()).await;
-    let echo = json!({"id":"901","channel_id":"301","author":{"id":BOT},"nonce":message["nonce"]});
+    let echo = json!({"id":"901","channel_id":"301","author":{"id":BOT},"nonce":message["nonce"],"attachments":[]});
     let mut other = echo.clone();
     other["author"]["id"] = json!("999");
     observe_create(&ingress, BOT, &room, &other).await.unwrap();
@@ -817,6 +817,14 @@ async fn upload_uses_the_exact_host_attachment_and_complete_markdown_bytes() {
         .storage()
         .put_attachment("proof.txt".into(), source)
         .unwrap();
+    *fixture.upload_response.lock().await = Some(UploadResponse {
+        status: StatusCode::OK,
+        body: json!({
+            "id":"901", "channel_id":"301", "author":{"id":BOT},
+            "attachments":[{"id":"800", "filename":"reply.md"}]
+        }),
+        pause: None,
+    });
     let text = "Full reply.\n".repeat(220);
     let mut message = intent(room, &text);
     if let DeliveryBody::Reply(reply) = &mut message.body {
@@ -1057,8 +1065,90 @@ async fn an_early_authenticated_echo_fences_text_even_if_rest_reports_upload_ref
     gateway.shutdown().await.unwrap();
 }
 
+fn caption_only(channel: &str) -> UploadResponse {
+    UploadResponse {
+        status: StatusCode::OK,
+        body: json!({
+            "id":"901", "channel_id":channel, "author":{"id":BOT},
+            "content":"Full reply attached.", "attachments":[]
+        }),
+        pause: None,
+    }
+}
+
+#[tokio::test]
+async fn caption_only_upload_preserves_the_complete_direct_reply() {
+    check_direct_fallback(false).await;
+}
+
+#[tokio::test]
+async fn caption_only_echo_before_the_upload_response_does_not_confirm_the_file() {
+    check_direct_fallback(true).await;
+}
+
+async fn check_direct_fallback(early_echo: bool) {
+    let root = TempDir::new().unwrap();
+    let fixture = RestFixture::start(markdown_options(), false).await;
+    let (gateway, ingress) = fixture.gateway(root.path(), AccessPolicy::default()).await;
+    let route = ingress
+        .verify_destination(
+            direct("301"),
+            chrono::Utc::now().timestamp_millis() + 60_000,
+        )
+        .await
+        .unwrap();
+    let (entered, waiting) = oneshot::channel();
+    let (resume, release) = oneshot::channel();
+    let mut response = caption_only("301");
+    let mut echo = response.body.clone();
+    response.pause = Some(Preflight {
+        started: entered,
+        release,
+    });
+    *fixture.upload_response.lock().await = Some(response);
+    let text = "Long reply 🪐 ".repeat(350);
+    let id = gateway
+        .send_messaging_notification(&route, "caption-only", text.clone())
+        .unwrap();
+    let upload = multipart_json(&fixture.sent().await.bytes).unwrap();
+    tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    if early_echo {
+        echo["nonce"] = upload["nonce"].clone();
+        observe_create(&ingress, BOT, &direct("301"), &echo)
+            .await
+            .unwrap();
+    }
+    resume.send(()).unwrap();
+    let mut recovered = String::new();
+    while recovered.len() < text.len() {
+        let sent = fixture.sent().await;
+        assert_eq!(sent.path, "/channels/301/messages");
+        let body: Value = serde_json::from_slice(&sent.bytes).unwrap();
+        let part = body["content"].as_str().unwrap();
+        assert!(!part.is_empty() && measure(part) <= CONTENT_LIMIT);
+        recovered.push_str(part);
+    }
+    assert_eq!(recovered, text);
+    status(&gateway, |row| row["id"] == id && row["state"] == "sent").await;
+    gateway.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn caption_only_upload_keeps_the_reply_in_the_created_forum_thread() {
+    check_forum_fallback(caption_only("400")).await;
+}
+
 #[tokio::test]
 async fn forum_long_reply_fallback_stays_in_the_one_confirmed_child_thread() {
+    check_forum_fallback(UploadResponse {
+        status: StatusCode::FORBIDDEN,
+        body: json!({"code":400_001}),
+        pause: None,
+    })
+    .await;
+}
+
+async fn check_forum_fallback(response: UploadResponse) {
     let root = TempDir::new().unwrap();
     let fixture = RestFixture::start(
         PlanOptions {
@@ -1082,11 +1172,7 @@ async fn forum_long_reply_fallback_stays_in_the_one_confirmed_child_thread() {
         .verify_destination(room, chrono::Utc::now().timestamp_millis() + 60_000)
         .await
         .unwrap();
-    *fixture.upload_response.lock().await = Some(UploadResponse {
-        status: StatusCode::FORBIDDEN,
-        body: json!({"code":400_001}),
-        pause: None,
-    });
+    *fixture.upload_response.lock().await = Some(response);
     let text = "Long forum reply text ".repeat(240);
     let id = gateway
         .send_messaging_notification(&route, "forum-fallback", text.clone())

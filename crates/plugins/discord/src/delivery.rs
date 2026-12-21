@@ -100,6 +100,9 @@ pub(crate) async fn observe_create(
         return Ok(());
     };
     let channel = room.thread.as_deref().unwrap_or(&room.chat);
+    if check_markdown_upload(dispatch, render::is_markdown_nonce(key)).is_err() {
+        return Ok(());
+    }
     if is_voice_nonce(key) && !voice_note::accepted_note(dispatch) {
         return Ok(());
     }
@@ -297,11 +300,19 @@ async fn publish(
         return Err(DeliveryResult::Uncertain);
     }
     let id = own_message(&created, bot_id, channel).ok_or(DeliveryResult::Uncertain)?;
+    check_markdown_upload(&created, markdown)?;
     let marker = matches!(
         attempt.payload.body,
         DeliveryBody::Progress { .. } | DeliveryBody::Prompt { .. }
     );
     Ok(confirmed(id, marker))
+}
+
+fn check_markdown_upload(message: &Value, generated: bool) -> SendResult<()> {
+    if generated && message["attachments"].as_array().is_some_and(Vec::is_empty) {
+        return Err(DeliveryResult::AttachmentNotPublished);
+    }
+    Ok(())
 }
 
 async fn publish_voice_note(

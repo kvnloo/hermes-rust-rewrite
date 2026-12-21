@@ -20,6 +20,8 @@ const FILES_PER_MESSAGE: usize = 5;
 const MAX_FENCE_HEADER: usize = 96;
 const NO_REPLY_PREFIX: &str = "m0n";
 const REPLY_PREFIX: &str = "m0r";
+const MARKDOWN_PREFIX: &str = "m0m";
+const MARKDOWN_REPLY_PREFIX: &str = "m0a";
 const VOICE_PREFIX: &str = "m0v";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,20 +68,31 @@ pub(super) fn snowflake(value: &str) -> bool {
 }
 
 pub(super) fn nonce(delivery: &str, part: u32, reply: bool) -> String {
+    let prefix = if reply { REPLY_PREFIX } else { NO_REPLY_PREFIX };
+    prefixed_nonce(delivery, part, prefix)
+}
+
+fn prefixed_nonce(delivery: &str, part: u32, prefix: &str) -> String {
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     digest.update(b"mercury-discord-message-v1");
     digest.update(&part.to_be_bytes());
     digest.update(delivery.as_bytes());
     let digest = digest.finish();
-    let prefix = if reply { REPLY_PREFIX } else { NO_REPLY_PREFIX };
     format!("{prefix}{}", URL_SAFE_NO_PAD.encode(&digest.as_ref()[..16]))
 }
 
 pub(super) fn is_nonce(value: &str) -> bool {
     value.len() == 25
-        && value
-            .get(..3)
-            .is_some_and(|prefix| matches!(prefix, NO_REPLY_PREFIX | REPLY_PREFIX | VOICE_PREFIX))
+        && matches!(
+            value.get(..3),
+            Some(
+                NO_REPLY_PREFIX
+                    | REPLY_PREFIX
+                    | VOICE_PREFIX
+                    | MARKDOWN_PREFIX
+                    | MARKDOWN_REPLY_PREFIX
+            )
+        )
         && URL_SAFE_NO_PAD
             .decode(&value.as_bytes()[3..])
             .is_ok_and(|hash| hash.len() == 16)
@@ -90,7 +103,11 @@ pub(super) fn is_voice_nonce(key: &str) -> bool {
 }
 
 pub(super) fn references_message(key: &str) -> bool {
-    key.starts_with(REPLY_PREFIX)
+    key.starts_with(REPLY_PREFIX) || key.starts_with(MARKDOWN_REPLY_PREFIX)
+}
+
+pub(super) fn is_markdown_nonce(key: &str) -> bool {
+    key.starts_with(MARKDOWN_PREFIX) || key.starts_with(MARKDOWN_REPLY_PREFIX)
 }
 
 #[cfg(test)]
@@ -123,7 +140,7 @@ pub(crate) fn prepare_with(
         return Ok(vec![part(
             intent,
             intent.body.clone(),
-            create_effect(intent, 0, reply),
+            create_effect(nonce(&intent.id, 0, reply)),
         )]);
     };
 
@@ -256,11 +273,7 @@ pub(crate) fn add_voice_note(intent: &DeliveryIntent, parts: &mut Vec<DeliveryPa
         && parts[0].edit_target.is_none()
         && matches!(&parts[0].body, DeliveryBody::Reply(text) if measure(&text.text) <= CONTENT_LIMIT);
     let ordinal = if voice_first { 0 } else { parts.len() as u32 };
-    let key = nonce(&intent.id, ordinal, false);
-    let mut effect = Effect {
-        operation_key: Some(format!("{VOICE_PREFIX}{}", &key[NO_REPLY_PREFIX.len()..])),
-        ..Effect::default()
-    };
+    let mut effect = create_effect(prefixed_nonce(&intent.id, ordinal, VOICE_PREFIX));
     if provisioned {
         effect.operation = publish_using_destination();
     }
@@ -288,7 +301,17 @@ fn publication(
     let reply = inline
         && (options.reply_mode == ReplyMode::All
             || first && options.reply_mode == ReplyMode::First);
-    let mut effect = create_effect(intent, ordinal as u32, reply);
+    let key = if measure(&message.text) > CONTENT_LIMIT {
+        let prefix = if reply {
+            MARKDOWN_REPLY_PREFIX
+        } else {
+            MARKDOWN_PREFIX
+        };
+        prefixed_nonce(&intent.id, ordinal as u32, prefix)
+    } else {
+        nonce(&intent.id, ordinal as u32, reply)
+    };
+    let mut effect = create_effect(key);
     if !inline {
         effect.operation = publish_using_destination();
     }
@@ -314,9 +337,9 @@ fn part(intent: &DeliveryIntent, body: DeliveryBody, effect: Effect) -> Delivery
     }
 }
 
-fn create_effect(intent: &DeliveryIntent, ordinal: u32, reply: bool) -> Effect {
+fn create_effect(key: String) -> Effect {
     Effect {
-        operation_key: Some(nonce(&intent.id, ordinal, reply)),
+        operation_key: Some(key),
         ..Effect::default()
     }
 }
