@@ -5,7 +5,7 @@ use super::*;
 use crate::appearance::text;
 use mercury_engine::Status;
 use super::chat_scroll::Direction;
-use super::accessibility::Reply;
+use super::chat_selection;
 use iced::{Alignment, Background, Border, Color, Fill, Font, Length, Padding,
     widget::{button, column, container, mouse_area, responsive, row, rule, scrollable, stack, text_input, tooltip, Space}};
 
@@ -1182,6 +1182,7 @@ impl Mercury {
     fn transcript(&self, hud: bool) -> Element<'_, Message> {
         let portal = self.artwork.is_some();
         let p = palette(self.dark);
+        let highlight = Color { a: 0.28, ..p.accent };
         let imported = self.current.as_ref().is_some_and(|s| matches!(s.source, mercury_library::SessionSource::Upstream { .. }));
         let mut messages = column![].spacing(18).padding([20, 24]);
         if imported { messages = messages.push(text(tr("Imported session · Historical tool records do not establish approval in this app.")).size(11).color(p.muted)); }
@@ -1198,7 +1199,7 @@ impl Mercury {
             let mut turn_block = column![].spacing(18).width(Fill);
             let (visible, speaker) = super::group_prompt(&turn.prompt);
             if !visible.is_empty() || !turn.attachments.is_empty() {
-                let mut user_content=column![text(visible).size(appearance::chat_size(13.0)).line_height(1.4)].spacing(3);
+                let mut user_content=column![chat_selection::plain(visible, highlight).size(appearance::chat_size(13.0)).line_height(1.4)].spacing(3);
                 for file in &turn.attachments { user_content=user_content.push(text(&file.name).size(12).color(p.muted)); }
                 let user = user_bubble(user_content.into(), portal, p);
                 let mut user_block = column![mouse_area(user).on_right_press(Message::MessageMenu(self.run_id, turn_index, usize::MAX))].spacing(4);
@@ -1217,7 +1218,7 @@ impl Mercury {
             for (entry_index, entry) in turn.entries.iter().enumerate() {
                 match entry {
                     Entry::User { text: body } => {
-                        turn_block = turn_block.push(user_bubble(text(body).size(appearance::chat_size(13.0)).line_height(1.4).into(), portal, p));
+                        turn_block = turn_block.push(user_bubble(chat_selection::plain(body, highlight).size(appearance::chat_size(13.0)).line_height(1.4).into(), portal, p));
                     }
                     Entry::Assistant { text: body, calls, .. } => {
                         let mut assistant = column![].spacing(12);
@@ -1233,7 +1234,7 @@ impl Mercury {
                                     .on_press(Message::ToggleThinking(turn_index, entry_index)));
                             if open {
                                 assistant = assistant.push(container(
-                                    scrollable(text(thinking.clone()).size(12).color(p.muted).line_height(1.35))
+                                    scrollable(chat_selection::plain(thinking.clone(), highlight).size(12).color(p.muted).line_height(1.35))
                                         .height(Length::Fixed(220.0)))
                                     .padding(Padding { top: 2.0, right: 8.0, bottom: 6.0, left: 10.0 }).width(Fill)
                                     .style(move |_| panel(p.background, 4.0, Some(p.border))));
@@ -1242,7 +1243,7 @@ impl Mercury {
                         if body.is_empty() && calls.is_empty() {
                             assistant = assistant.push(text(if turn.status == Status::Running { tr("Thinking…") } else { tr("No text response.") }).size(12).color(p.muted));
                         } else if let Some(Some(content)) = self.rendered.get(turn_index - visible_turns.start).and_then(|r| r.get(entry_index)) {
-                            let reply = Reply::new(self.current.as_ref().map(|chat| chat.id.as_str()), turn_index, entry_index);
+                            let reply = chat_selection::ChatReply::new(self.current.as_ref().map(|chat| chat.id.as_str()), turn_index, entry_index, highlight);
                             assistant = assistant.push(markdown::view_with(content.items(), settings, &reply));
                         }
                         // Completed calls are represented by the result group. Keep unanswered
@@ -1292,7 +1293,7 @@ impl Mercury {
                             }
                         }
                         turn_block = turn_block.push(container(column![header,
-                            text(short(&super::tool_summary::readable(result), 1600)).size(11).font(Font::MONOSPACE).color(p.muted)].spacing(5)).padding([4, 12]));
+                            chat_selection::plain(short(&super::tool_summary::readable(result), 1600), highlight).size(11).font(Font::MONOSPACE).color(p.muted)].spacing(5)).padding([4, 12]));
                     }
                 }
             }
@@ -1302,7 +1303,7 @@ impl Mercury {
                 }
                 Status::Interrupted => turn_block = turn_block.push(text(tr("Stopped. Partial response saved.")).size(11).color(p.muted)),
                 Status::Failed(reason) => turn_block = turn_block.push(container(column![
-                    text(reason).size(12).color(p.notice_ink(true)),
+                    chat_selection::plain(reason, highlight).size(12).color(p.notice_ink(true)),
                     text(tr("Send a follow-up to try again.")).size(11).color(p.notice_ink(false)),
                 ].spacing(5)).padding([8, 12]).style(move |_| panel(p.background, 8.0, None))),
                 _ => {},
@@ -1319,6 +1320,7 @@ impl Mercury {
         for approval in &self.approvals { messages = messages.push(self.approval_view(approval)); }
         // The portal stage reads as one centred column (--portal conversation width), like the composer.
         let column: Element<'_, Message> = if self.artwork.is_some() && !hud { container(container(messages).max_width(portal_shell::CONVERSATION_WIDTH + 48.0)).center_x(Fill).into() } else { container(messages).width(Fill).into() };
+        let column = chat_selection::area(column, self.chat_selection_scope(visible_turns.start), self.chat_selection_copy_enabled());
         scrollable(column).id(super::chat_scroll::scroll_id(hud)).height(Fill)
             .on_scroll(move |viewport| Message::Scrolled(hud, viewport.absolute_offset_reversed().y < 48.0, viewport.absolute_offset())).into()
     }
@@ -1328,7 +1330,7 @@ impl Mercury {
         let args = serde_json::from_str::<serde_json::Value>(&approval.call.arguments).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| approval.call.arguments.clone());
         container(column![row![icon("shield", 15, p.accent), text(tr("Approval required")).size(13).font(medium())].spacing(8).align_y(Alignment::Center),
             text(tool_label(&approval.call.name)).size(12),
-            scrollable(text(args).size(11).font(Font::MONOSPACE)).height(130),
+            scrollable(chat_selection::plain(args, Color { a: 0.28, ..p.accent }).size(11).font(Font::MONOSPACE)).height(130),
             row![Space::new().width(Fill), button(text(tr("Deny")).size(12)).on_press(Message::Approve(approval.call.id.clone(), approval.generation, false)).padding([6, 12]).style(outline_button),
                 button(text(tr("Allow once")).size(12)).on_press(Message::Approve(approval.call.id.clone(), approval.generation, true)).padding([6, 12]).style(primary_button)].spacing(8),
         ].spacing(10)).id(accessibility::APPROVAL).padding(14).width(Fill).style(move |_| panel(p.background, 8.0, Some(p.border))).into()
@@ -1784,39 +1786,19 @@ fn user_bubble<'a>(content: Element<'a, Message>, portal: bool, p: Palette) -> E
 
 const CONVERSATION_BUBBLE: f32 = 560.0;
 
-fn rendered_text(text: &markdown::Text, settings: markdown::Settings) -> String {
-    text.spans(settings.style).iter().map(|span| span.text.as_ref()).collect()
-}
-
-/// Replies in the bundled faces. iced draws **strong** at `Weight::Bold`, which Mona Sans does not
-/// ship (Regular, Medium, SemiBold), and cosmic-text's fallback then takes another family's bold:
-/// a monospace face mid-sentence. Strong spans take SemiBold, the heaviest face Mercury bundles.
-impl<'a> markdown::Viewer<'a, Message> for Reply {
-    fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
-
-    fn paragraph(&self, settings: markdown::Settings, text: &markdown::Text) -> Element<'a, Message> {
-        let spans: Vec<_> = text.spans(settings.style).iter().cloned().map(|mut span| {
-            if let Some(font) = span.font.as_mut() && font.weight == iced::font::Weight::Bold { font.weight = iced::font::Weight::Semibold; }
-            span
-        }).collect();
-        let content = widget::rich_text(spans).size(settings.text_size).on_link_click(Message::Link);
-        self.caption(content.into(), None, || rendered_text(text, settings))
+impl Mercury {
+    fn chat_selection_scope(&self, visible_start: usize) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        (self.run_id, self.current.as_ref().map(|chat| chat.id.as_str()), visible_start, self.draft_revision, self.composer.selection()).hash(&mut hasher);
+        hasher.finish()
     }
 
-    fn heading(&self, settings: markdown::Settings, level: &'a markdown::HeadingLevel, text: &'a markdown::Text, index: usize) -> Element<'a, Message> {
-        let heading = markdown::heading(settings, level, text, index, Message::Link);
-        self.caption(heading, Some(accessibility::HEADING), || rendered_text(text, settings))
-    }
-
-    fn code_block(&self, settings: markdown::Settings, _: Option<&'a str>, _: &'a str, lines: &'a [markdown::Text]) -> Element<'a, Message> {
-        let block = markdown::code_block(settings, lines, Message::Link);
-        self.caption(block, None, || lines.iter().map(|line| rendered_text(line, settings)).collect::<Vec<_>>().join("\n"))
-    }
-
-    fn image(&self, settings: markdown::Settings, _: &'a markdown::Uri, _: &'a str, alt: &markdown::Text) -> Element<'a, Message> {
-        let image = container(widget::rich_text(alt.spans(settings.style)).on_link_click(Message::Link))
-            .padding(settings.spacing.0).class(<Theme as markdown::Catalog>::code_block());
-        self.caption(image.into(), Some(accessibility::IMAGE), || rendered_text(alt, settings))
+    fn chat_selection_copy_enabled(&self) -> bool {
+        !self.commands.is_open() && !self.models.picker && !self.onboarding.open && !self.shortcuts.is_capturing()
+            && !self.vault.has_dialog() && self.rename.is_none() && !self.chat_search && self.reasoning.anchor.is_none()
+            && !self.project_folder.is_open() && self.statusbar.menu.is_none() && !self.layout_menu && !self.attach_menu
+            && !self.voice.recording && !self.voice.authorizing && !self.voice.finishing
     }
 }
 

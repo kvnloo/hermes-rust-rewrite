@@ -570,21 +570,25 @@ pub(super) fn terminal_font() -> Font {
 pub(super) fn chat_size(base: f32) -> f32 {
     base * ACTIVE_SCALE.load(Ordering::Relaxed) as f32 / 100.0
 }
-pub(super) fn text<'a>(value: impl widget::text::IntoFragment<'a>) -> widget::Text<'a> {
-    let value = value.into_fragment();
+pub(super) fn text_font(value: &str) -> Font {
     // The UI typefaces have no keyboard symbols, and text that falls back from them draws a
     // wrong glyph. Labels with key symbols use a face that has every one of them: Menlo, on
     // every Mac (the only platform whose labels use them).
     // Emoji (a bot's icon) likewise come from the color emoji face.
-    if has_emoji(&value) {
-        let face = emoji_font(&value).unwrap_or_else(font);
-        return widget::text(value).font(face).shaping(widget::text::Shaping::Advanced);
-    }
-    let face = if cfg!(target_os = "macos") && has_key_symbols(&value) {
+    if has_emoji(value) {
+        emoji_font(value).unwrap_or_else(font)
+    } else if cfg!(target_os = "macos") && has_key_symbols(value) {
         Font::with_name("Menlo")
     } else {
         font()
-    };
+    }
+}
+pub(super) fn text<'a>(value: impl widget::text::IntoFragment<'a>) -> widget::Text<'a> {
+    let value = value.into_fragment();
+    let face = text_font(&value);
+    if has_emoji(&value) {
+        return widget::text(value).font(face).shaping(widget::text::Shaping::Advanced);
+    }
     widget::text(value).font(face)
 }
 

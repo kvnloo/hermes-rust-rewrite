@@ -14,6 +14,7 @@ mod free_tier;
 mod wayland;
 mod window_frame;
 mod chat_scroll;
+mod chat_selection;
 mod sync;
 mod hud_native;
 mod files;
