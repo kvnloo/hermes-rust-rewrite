@@ -78,9 +78,14 @@ def verify_runtime(root: Path) -> None:
     if os.name != "nt":
         raise RuntimeError("The packaged runtime probe requires Windows")
     host = root / "mercury-python-host.exe"
-    environment = os.environ.copy()
+    # Windows variable names ignore case, but os.environ.copy() is a case-sensitive
+    # dict that holds them upper-cased there, so match them that way.
+    environment = {name.upper(): value for name, value in os.environ.items()}
+    system_root = environment.get("SYSTEMROOT")
+    if not system_root:
+        raise RuntimeError("SystemRoot is not set; cannot limit the runtime probe to System32")
     # Do not resolve DLLs or a child interpreter through a developer's Python.
-    environment["PATH"] = str(Path(environment["SystemRoot"]) / "System32")
+    environment["PATH"] = str(Path(system_root) / "System32")
     environment["MERCURY_PACKAGE_PYTHON"] = str(root / "python")
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE"):
         environment.pop(name, None)

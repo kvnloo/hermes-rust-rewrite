@@ -6,6 +6,8 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("windows_python", Path(__file__).with_name("deduplicate-windows-python.py"))
 stage = importlib.util.module_from_spec(spec)
@@ -88,6 +90,30 @@ class WindowsPythonInventory(unittest.TestCase):
             with zipfile.ZipFile(wheel) as archive:
                 self.assertIn("installed from local wheel", archive.read("mercury_package_probe.py").decode())
                 self.assertIn("Tag: py3-none-any", archive.read("mercury_package_probe-1.0.dist-info/WHEEL").decode())
+
+    def run_probe(self, environ):
+        # Stand in for Windows so the probe's environment is checked on every runner.
+        windows = SimpleNamespace(name="nt", environ=environ)
+        with patch.object(stage, "os", windows), patch.object(stage.subprocess, "run") as run:
+            stage.verify_runtime(Path("stage"))
+        return [call.kwargs["env"] for call in run.call_args_list]
+
+    def test_runtime_probe_finds_system_root_in_any_case(self):
+        # os.environ.copy() on Windows yields SYSTEMROOT, not SystemRoot.
+        for key in ("SYSTEMROOT", "SystemRoot", "systemroot"):
+            with self.subTest(key=key):
+                environments = self.run_probe({key: "C:/Windows", "PATH": "C:/dev/python",
+                                               "PYTHONHOME": "C:/dev/python"})
+                self.assertEqual(len(environments), 3)
+                for environment in environments:
+                    self.assertEqual(environment["PATH"], str(Path("C:/Windows") / "System32"))
+                    self.assertNotIn("PYTHONHOME", environment)
+
+    def test_runtime_probe_names_a_missing_system_root(self):
+        for environ in ({}, {"SYSTEMROOT": ""}):
+            with self.subTest(environ=environ):
+                with self.assertRaisesRegex(RuntimeError, "SystemRoot is not set"):
+                    self.run_probe(environ)
 
 
 if __name__ == "__main__":
